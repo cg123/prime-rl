@@ -5,9 +5,10 @@ import pytest
 import verifiers as vf
 from datasets import Dataset
 
-from prime_rl.configs.orchestrator import BufferConfig, EnvConfig
+from prime_rl.configs.orchestrator import BufferConfig, CustomExampleMinerConfig, EnvConfig
 from prime_rl.orchestrator.buffer import Buffer
 from prime_rl.orchestrator.envs import Envs, TrainEnv
+from prime_rl.orchestrator.mining import ExampleMinerInputs, MinedExample
 
 
 def make_env(name: str, vf_env: vf.Environment, **config_kwargs) -> TrainEnv:
@@ -231,3 +232,231 @@ def test_buffer_no_cross_env_pool_assignment(mock_openai_client, tmp_path):
 
     assert len(new_buffer.env_buffers["env_b"].easy_examples) == 0
     assert new_buffer.env_buffers["env_b"].num_normal == 1
+
+
+def test_buffer_allows_empty_env_dataset(mock_openai_client):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    empty_env = vf.SingleTurnEnv(
+        client=mock_openai_client,
+        model="test-model",
+        dataset=empty_dataset,
+        rubric=vf.Rubric(),
+    )
+    envs = make_envs({"env_empty": make_env("env_empty", empty_env)})
+
+    buffer = Buffer(envs, BufferConfig())
+    assert buffer.env_buffers["env_empty"].num_normal == 0
+
+
+def test_buffer_can_mine_examples_into_different_env(mock_openai_client, dummy_dataset, make_rollouts):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env_a = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=dummy_dataset, rubric=vf.Rubric())
+    env_b = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs(
+        {
+            "env_a": make_env("env_a", env_a),
+            "env_b": make_env("env_b", env_b),
+        }
+    )
+
+    buffer = Buffer(
+        envs,
+        BufferConfig(
+            example_miner=CustomExampleMinerConfig(
+                import_path="tests.unit.orchestrator.test_buffer._mine_failures_into_env_b",
+            ),
+        ),
+    )
+
+    rollouts = make_rollouts(buffer, "env_a", [0], rewards=[0.0])
+    buffer.update(rollouts)
+
+    assert buffer.env_buffers["env_b"].num_normal == 1
+    samples = buffer.sample_examples(200)
+    env_b_count = sum(1 for sample in samples if sample["env_name"] == "env_b")
+    assert env_b_count > 0
+    mined_sample = next(sample for sample in samples if sample["env_name"] == "env_b")
+    assert mined_sample["prompt"].endswith("[self-correct]")
+
+
+def test_buffer_saves_and_loads_mined_examples(mock_openai_client, dummy_dataset, tmp_path, make_rollouts):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env_a = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=dummy_dataset, rubric=vf.Rubric())
+    env_b = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs(
+        {
+            "env_a": make_env("env_a", env_a),
+            "env_b": make_env("env_b", env_b),
+        }
+    )
+
+    buffer = Buffer(
+        envs,
+        BufferConfig(
+            example_miner=CustomExampleMinerConfig(
+                import_path="tests.unit.orchestrator.test_buffer._mine_failures_into_env_b",
+            ),
+        ),
+    )
+    buffer.update(make_rollouts(buffer, "env_a", [0], rewards=[0.0]))
+    buffer.save(tmp_path / "buffer")
+
+    new_buffer = Buffer(envs, BufferConfig())
+    new_buffer.load(tmp_path / "buffer")
+
+    assert new_buffer.env_buffers["env_b"].num_normal == 1
+    samples = new_buffer.sample_examples(100)
+    assert any(sample["env_name"] == "env_b" for sample in samples)
+
+
+def test_buffer_preserves_evicted_mined_examples_for_source_lookup(mock_openai_client):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(
+        envs,
+        BufferConfig(
+            max_mined_examples_per_env=1,
+            example_miner=CustomExampleMinerConfig(
+                import_path="tests.unit.orchestrator.test_buffer._assert_evicted_source_example_present",
+            ),
+        ),
+    )
+    eb = buffer.env_buffers["env_b"]
+    assert eb.add_mined_example({"prompt": "first mined prompt"})
+    first_sample = buffer.sample_examples(1)[0]
+    first_example_id = first_sample["example_id"]
+    assert eb.add_mined_example({"prompt": "second mined prompt"})
+    assert first_example_id not in eb.examples
+    assert first_example_id in eb.retired_mined_examples
+
+    rollout = vf.RolloutOutput(
+        example_id=first_example_id,
+        task="env_b",
+        prompt="first mined prompt",
+        prompt_ids=[0],
+        prompt_mask=[1],
+        completion_ids=[1],
+        completion_mask=[1],
+        completion_logprobs=[0.0],
+        is_truncated=False,
+        reward=0.0,
+        advantage=1.0,
+        metrics={},
+    )
+    rollout["env_name"] = "env_b"
+    buffer.update([rollout])
+    assert first_example_id not in eb.retired_mined_examples
+
+
+def test_buffer_does_not_retain_unsampled_evicted_mined_examples(mock_openai_client):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(envs, BufferConfig(max_mined_examples_per_env=1))
+    eb = buffer.env_buffers["env_b"]
+    assert eb.add_mined_example({"prompt": "first mined prompt"})
+    first_example_id = eb.active_mined_example_ids[0]
+    assert eb.add_mined_example({"prompt": "second mined prompt"})
+
+    assert first_example_id not in eb.examples
+    assert first_example_id not in eb.retired_mined_examples
+
+
+def test_buffer_dedupes_mined_examples_with_example_id_hash_key(mock_openai_client):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(envs, BufferConfig(hash_keys=["env_name", "example_id"]))
+    eb = buffer.env_buffers["env_b"]
+
+    assert eb.add_mined_example({"prompt": "same mined prompt"})
+    assert not eb.add_mined_example({"prompt": "same mined prompt"})
+    assert eb.num_normal == 1
+
+
+def test_buffer_reserves_mined_ids_outside_dataset_id_space(mock_openai_client):
+    dataset = Dataset.from_dict({"example_id": [-1], "prompt": ["dataset prompt"], "question": ["q0"], "answer": ["a0"]})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(envs, BufferConfig())
+    eb = buffer.env_buffers["env_b"]
+
+    assert -1 in eb.examples
+    assert eb.examples[-1]["prompt"] == "dataset prompt"
+    assert eb.add_mined_example({"prompt": "mined prompt"})
+    assert -1 in eb.examples
+    assert eb.examples[-1]["prompt"] == "dataset prompt"
+    assert any(example["prompt"] == "mined prompt" for example in eb.examples.values())
+
+
+def test_buffer_allows_distinct_descendants_from_copied_mined_source(mock_openai_client):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(envs, BufferConfig(hash_keys=["env_name", "example_id"]))
+    eb = buffer.env_buffers["env_b"]
+
+    assert eb.add_mined_example({"prompt": "parent mined prompt"})
+    parent = next(iter(eb.examples.values()))
+
+    child_one = dict(parent)
+    child_one["prompt"] = "child mined prompt one"
+    child_two = dict(parent)
+    child_two["prompt"] = "child mined prompt two"
+
+    assert eb.add_mined_example(child_one)
+    assert eb.add_mined_example(child_two)
+    assert eb.num_normal == 3
+
+
+def test_buffer_retracks_mined_examples_promoted_from_pool_on_load(mock_openai_client, tmp_path):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(envs, BufferConfig())
+    assert buffer.env_buffers["env_b"].add_mined_example({"prompt": "pooled mined prompt"}, pool="easy")
+    buffer.save(tmp_path / "buffer")
+
+    resumed = Buffer(envs, BufferConfig(easy_fraction=1.0))
+    resumed.load(tmp_path / "buffer")
+
+    eb = resumed.env_buffers["env_b"]
+    assert len(eb.active_mined_example_ids) == 1
+    active_example_id = eb.active_mined_example_ids[0]
+    assert active_example_id in eb.examples
+    resumed.save(tmp_path / "resumed")
+
+    mined_path = tmp_path / "resumed" / "mined_examples.jsonl"
+    assert mined_path.exists()
+    assert len(mined_path.read_text().strip().splitlines()) == 1
+
+
+def _mine_failures_into_env_b(inputs: ExampleMinerInputs) -> list[MinedExample]:
+    mined_examples = []
+    for rollout in inputs.rollouts:
+        if rollout["env_name"] != "env_a" or rollout["reward"] != 0.0:
+            continue
+        source = inputs.source_examples[(rollout["env_name"], rollout["example_id"])]
+        mined_examples.append(
+            MinedExample(
+                target_env_name="env_b",
+                example={
+                    "prompt": f"{source['prompt']} [self-correct]",
+                    "source_example_id": source["example_id"],
+                },
+            )
+        )
+    return mined_examples
+
+
+def _assert_evicted_source_example_present(inputs: ExampleMinerInputs) -> list[MinedExample]:
+    source = inputs.source_examples[("env_b", next(iter(r["example_id"] for r in inputs.rollouts)))]
+    assert source["prompt"] == "first mined prompt"
+    return []

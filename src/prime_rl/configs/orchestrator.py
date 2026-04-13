@@ -654,6 +654,27 @@ class BufferConfig(BaseConfig):
         ),
     ] = False
 
+    example_miner: Annotated[
+        "ExampleMinerConfig | None",
+        Field(
+            description=(
+                "Optional rollout-to-example miner. When set, completed rollouts may be transformed into "
+                "new examples and inserted back into the buffer, including into different target environments."
+            ),
+        ),
+    ] = None
+
+    max_mined_examples_per_env: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            description=(
+                "Maximum number of active mined examples to keep per environment. "
+                "When the cap is reached, the oldest active mined examples are evicted."
+            ),
+        ),
+    ] = None
+
     hash_keys: Annotated[
         list[str],
         Field(
@@ -695,6 +716,26 @@ class CustomAdvantageConfig(BaseModel):
 
 AdvantageConfig: TypeAlias = Annotated[
     DefaultAdvantageConfig | CustomAdvantageConfig,
+    Field(discriminator="type"),
+]
+
+
+class CustomExampleMinerConfig(BaseModel):
+    """Config for a custom external rollout-to-example miner."""
+
+    type: Literal["custom"] = "custom"
+    import_path: Annotated[
+        str,
+        Field(description="Import path to the example miner (e.g. 'my_module.my_example_miner')"),
+    ]
+    kwargs: Annotated[
+        dict[str, Any],
+        Field(default_factory=dict, description="Kwargs to pass to the example miner"),
+    ]
+
+
+ExampleMinerConfig: TypeAlias = Annotated[
+    CustomExampleMinerConfig,
     Field(discriminator="type"),
 ]
 

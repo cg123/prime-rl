@@ -143,6 +143,8 @@ class Scheduler:
         count = sum(info.rollout_count for info in self.inflight_requests.values())
         await safe_cancel_all(list(self.inflight_requests))
         self.inflight_requests.clear()
+        for group in self.groups.values():
+            self.buffer.release_example(group.example)
         self.groups.clear()
         self.cancelled_rollouts_count += count
 
@@ -173,7 +175,9 @@ class Scheduler:
             self.inflight_requests.pop(task, None)
             tasks_to_cancel.append(task)
             rollout_count += info.rollout_count
-        self.groups.pop(group_id, None)
+        group = self.groups.pop(group_id, None)
+        if group is not None:
+            self.buffer.release_example(group.example)
         await safe_cancel_all(tasks_to_cancel)
         return rollout_count
 

@@ -159,3 +159,18 @@ def test_removed_fused_lm_head_chunk_size_field_is_rejected():
 def test_selective_activation_checkpointing_requires_custom_impl():
     with pytest.raises(ValidationError, match="Selective activation checkpointing requires model.impl='custom'"):
         TrainerModelConfig.model_validate({"impl": "hf", "ac": {"mode": "selective"}})
+
+
+def test_orchestrator_buffer_example_miner_config_parses():
+    config = OrchestratorConfig.model_validate(
+        {
+            "buffer": {
+                "example_miner": {
+                    "type": "custom",
+                    "import_path": "tests.unit.orchestrator.test_buffer._mine_failures_into_env_b",
+                }
+            }
+        }
+    )
+    assert config.buffer.example_miner is not None
+    assert config.buffer.example_miner.import_path.endswith("_mine_failures_into_env_b")

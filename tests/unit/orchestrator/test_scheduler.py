@@ -159,3 +159,58 @@ def test_stop_cancels_inflight_policy_update_task():
         assert scheduler.inflight_policy_update_task is None
 
     asyncio.run(run())
+
+
+def test_drop_group_releases_sampled_example():
+    async def run() -> None:
+        scheduler = make_scheduler()
+        task = asyncio.create_task(asyncio.sleep(60))
+        example = {"env_name": "env_b", "example_id": -1}
+        scheduler.buffer = SimpleNamespace(release_example=MagicMock())
+        scheduler.groups = {1: SimpleNamespace(example=example)}
+        scheduler.inflight_requests = {
+            task: InflightRequest(
+                off_policy_steps=0,
+                client_config=SimpleNamespace(api_base_url="http://test", extra_headers={}),
+                env_name="env_b",
+                group_id=1,
+            )
+        }
+
+        cancelled = await scheduler.drop_group(1)
+
+        assert cancelled == 1
+        scheduler.buffer.release_example.assert_called_once_with(example)
+        assert 1 not in scheduler.groups
+
+    asyncio.run(run())
+
+
+def test_cancel_inflight_rollouts_releases_all_group_examples():
+    async def run() -> None:
+        scheduler = make_scheduler()
+        task = asyncio.create_task(asyncio.sleep(60))
+        first = {"env_name": "env_a", "example_id": -1}
+        second = {"env_name": "env_b", "example_id": -2}
+        scheduler.buffer = SimpleNamespace(release_example=MagicMock())
+        scheduler.groups = {
+            1: SimpleNamespace(example=first),
+            2: SimpleNamespace(example=second),
+        }
+        scheduler.inflight_requests = {
+            task: InflightRequest(
+                off_policy_steps=0,
+                client_config=SimpleNamespace(api_base_url="http://test", extra_headers={}),
+                env_name="env_a",
+                group_id=1,
+            )
+        }
+
+        await scheduler.cancel_inflight_rollouts()
+
+        scheduler.buffer.release_example.assert_any_call(first)
+        scheduler.buffer.release_example.assert_any_call(second)
+        assert scheduler.buffer.release_example.call_count == 2
+        assert scheduler.groups == {}
+
+    asyncio.run(run())
