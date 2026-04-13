@@ -145,8 +145,12 @@ def mine_failed_math_rollouts(
         if len(bad_prefix) < min_prefix_chars:
             continue
 
+        prompt_field = source_example.get("prompt")
+        if prompt_field is None:
+            prompt_field = rollout.get("prompt")
+
         prompt = _build_prompt(
-            _ensure_messages(source_example.get("prompt") or rollout.get("prompt")),
+            _ensure_messages(prompt_field),
             bad_prefix,
             prompt_mode,
         )

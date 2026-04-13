@@ -226,3 +226,28 @@ def test_mine_failed_math_rollouts_respects_source_env_allowlist():
 
     assert len(mined) == 1
     assert mined[0].example["source_env_name"] == "hendrycks-math"
+
+
+def test_mine_failed_math_rollouts_preserves_explicit_empty_source_prompt():
+    inputs = ExampleMinerInputs(
+        rollouts=[
+            {
+                "env_name": "hendrycks-math",
+                "example_id": 9,
+                "reward": 0.0,
+                "prompt": [{"role": "user", "content": "Fallback prompt"}],
+                "completion": [{"role": "assistant", "content": "Bad path.\n\\boxed{41}"}],
+            }
+        ],
+        source_examples={
+            ("hendrycks-math", 9): {
+                "prompt": [],
+                "answer": "42",
+            }
+        },
+    )
+
+    mined = mine_failed_math_rollouts(inputs, min_prefix_chars=4)
+
+    assert len(mined) == 1
+    assert mined[0].example["prompt"] == [{"role": "assistant", "content": "Bad path."}]

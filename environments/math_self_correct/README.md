@@ -10,7 +10,7 @@ inserting mined examples into the buffer under the `math-self-correct` env name.
 From the repo root:
 
 ```bash
-uv pip install -e environments/math_self_correct
+uv sync --all-extras
 ```
 
 Verify the package import:

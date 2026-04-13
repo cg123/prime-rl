@@ -77,6 +77,7 @@ class _EnvBuffer:
         yield from self.examples.values()
         yield from self.easy_examples
         yield from self.hard_examples
+        yield from self.retired_mined_examples.values()
 
     def iter_all_example_ids(self) -> Iterable[int]:
         yield from self.examples

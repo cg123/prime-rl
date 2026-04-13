@@ -378,6 +378,24 @@ def test_buffer_dedupes_mined_examples_with_example_id_hash_key(mock_openai_clie
     assert eb.num_normal == 1
 
 
+def test_buffer_dedupes_against_retired_mined_examples(mock_openai_client):
+    empty_dataset = Dataset.from_dict({"prompt": [], "question": [], "answer": []})
+    env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=empty_dataset, rubric=vf.Rubric())
+    envs = make_envs({"env_b": make_env("env_b", env)})
+
+    buffer = Buffer(envs, BufferConfig(max_mined_examples_per_env=1, hash_keys=["env_name", "example_id"]))
+    eb = buffer.env_buffers["env_b"]
+
+    assert eb.add_mined_example({"prompt": "first mined prompt"})
+    first_sample = buffer.sample_examples(1)[0]
+    first_example_id = first_sample["example_id"]
+
+    assert eb.add_mined_example({"prompt": "second mined prompt"})
+    assert first_example_id in eb.retired_mined_examples
+
+    assert not eb.add_mined_example({"prompt": "first mined prompt"})
+
+
 def test_buffer_reserves_mined_ids_outside_dataset_id_space(mock_openai_client):
     dataset = Dataset.from_dict({"example_id": [-1], "prompt": ["dataset prompt"], "question": ["q0"], "answer": ["a0"]})
     env = vf.SingleTurnEnv(client=mock_openai_client, model="test-model", dataset=dataset, rubric=vf.Rubric())

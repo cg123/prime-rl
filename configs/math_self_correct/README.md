@@ -11,12 +11,12 @@ The default mined self-correction prompt is assistant-prefill: it replays the or
 appends the failed reasoning as an unfinished assistant message, and relies on vLLM's
 `continue_final_message` behavior so the model must continue that same turn.
 
-## Install the local environment
+## Install Dependencies
 
 From the repo root:
 
 ```bash
-uv pip install -e environments/math_self_correct
+uv sync --all-extras
 ```
 
 Verify installation:
