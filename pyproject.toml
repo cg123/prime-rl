@@ -62,6 +62,7 @@ envs = [
     "reverse-text",
     "alphabet-sort",
     "wiki-search",
+    "math-self-correct",
     "math-python",
     "math-env",
     "code-env",
@@ -133,6 +134,7 @@ vllm-router = { url = "https://github.com/PrimeIntellect-ai/router/releases/down
 reverse-text = { index = "primeintellect" }
 alphabet-sort = { index = "primeintellect" }
 wiki-search = { index = "primeintellect" }
+math-self-correct = { path = "environments/math_self_correct", editable = true }
 math-python = { index = "primeintellect" }
 math-env = { index = "primeintellect" }
 code-env = { index = "primeintellect" }

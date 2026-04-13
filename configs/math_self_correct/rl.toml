@@ -1,0 +1,54 @@
+max_steps = 500
+seq_len = 2048
+
+[wandb]
+project = "math-self-correct-debug"
+name = "math-self-correct"
+
+[model]
+name = "Qwen/Qwen3-4B-Instruct-2507"
+
+[orchestrator]
+batch_size = 512
+rollouts_per_example = 8
+
+[orchestrator.train.sampling]
+max_completion_tokens = 2048
+
+[[orchestrator.train.env]]
+id = "math-env"
+name = "hendrycks-math"
+args = { dataset_name = "PrimeIntellect/Hendrycks-Math", dataset_subset = "default", math_verify_max_workers = 128, math_verify_timeout = 60 }
+ratio = 0.75
+
+[[orchestrator.train.env]]
+id = "math-self-correct"
+name = "math-self-correct"
+args = { math_verify_max_workers = 128, math_verify_timeout = 60 }
+ratio = 0.25
+
+[orchestrator.buffer]
+easy_threshold = 1.0
+hard_threshold = 0.0
+max_mined_examples_per_env = 50000
+hash_keys = ["env_name", "prompt"]
+
+[orchestrator.buffer.example_miner]
+type = "custom"
+import_path = "prime_rl.orchestrator.example_miners.math_self_correct.mine_failed_math_rollouts"
+kwargs = { target_env_name = "math-self-correct", source_env_names = ["hendrycks-math"], min_prefix_chars = 96, max_prefix_chars = 1536 }
+
+[orchestrator.eval]
+interval = 25
+
+[orchestrator.eval.sampling]
+max_completion_tokens = 2048
+
+[[orchestrator.eval.env]]
+id = "math500"
+num_examples = 30
+rollouts_per_example = 4
+
+[trainer]
+
+[inference]
