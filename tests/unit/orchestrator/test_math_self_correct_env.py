@@ -96,7 +96,7 @@ def test_math_self_correct_sets_continue_final_message_for_assistant_prefill():
 
     assert sampling_args == {
         "temperature": 1.0,
-        "extra_body": {"continue_final_message": True},
+        "extra_body": {"continue_final_message": True, "add_generation_prompt": False},
     }
 
 
@@ -112,7 +112,7 @@ def test_math_self_correct_preserves_existing_continue_final_message_flag():
     )
 
     assert sampling_args == {
-        "extra_body": {"continue_final_message": False, "foo": "bar"},
+        "extra_body": {"continue_final_message": False, "add_generation_prompt": False, "foo": "bar"},
     }
 
 
@@ -144,5 +144,5 @@ def test_math_self_correct_get_model_response_preserves_state_sampling_args():
     assert mock_get.await_args.kwargs["sampling_args"] == {
         "temperature": 0.7,
         "max_completion_tokens": 321,
-        "extra_body": {"continue_final_message": True},
+        "extra_body": {"continue_final_message": True, "add_generation_prompt": False},
     }

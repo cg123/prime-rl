@@ -50,6 +50,7 @@ COPY README.md /app/README.md
 COPY src/ /app/src/
 COPY configs /app/configs
 COPY examples /app/examples
+COPY environments /app/environments
 COPY benchmarks/scripts /app/benchmarks/scripts
 
 RUN --mount=type=cache,target=/app/.cache/uv \

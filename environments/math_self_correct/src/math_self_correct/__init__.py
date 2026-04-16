@@ -99,6 +99,7 @@ def _resolve_sampling_args_for_prompt(
     resolved = dict(sampling_args or {})
     extra_body = dict(resolved.get("extra_body") or {})
     extra_body.setdefault("continue_final_message", True)
+    extra_body["add_generation_prompt"] = False
     resolved["extra_body"] = extra_body
     return resolved
 

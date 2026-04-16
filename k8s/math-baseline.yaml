@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: charles-math-baseline
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: charles-math-baseline
+  template:
+    metadata:
+      labels:
+        app: charles-math-baseline
+    spec:
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+        - name: scratch
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                storageClassName: "local-storage"
+                resources:
+                  requests:
+                    storage: 20Ti
+      containers:
+      - name: charles-math-baseline-container
+        image: 818273938349.dkr.ecr.us-west-2.amazonaws.com/prime-rl:self-correction
+        imagePullPolicy: Always
+        command:
+          - /app/docker-entrypoint.sh
+          - uv
+          - run
+          - rl
+          - "@"
+          - configs/math_self_correct/rl_baseline.toml
+          - --output-dir
+          - /scratch/outputs/math-baseline
+        resources:
+          requests:
+            nvidia.com/gpu: "8"
+          limits:
+            nvidia.com/gpu: "8"
+        env:
+          - name: TMPDIR
+            value: /scratch/tmp
+          - name: HF_HOME
+            value: /scratch/hf_home
+          - name: TORCH_HOME
+            value: /scratch/torch_home
+          - name: HF_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: charles-api-keys
+                key: hf
+          - name: WANDB_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: charles-api-keys
+                key: wandb
+          - name: AWS_DEFAULT_REGION
+            value: "us-west-2"
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: scratch
+            mountPath: /scratch

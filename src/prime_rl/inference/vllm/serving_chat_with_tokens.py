@@ -51,6 +51,16 @@ class ChatCompletionRequestWithTokens(ChatCompletionRequest):
 class OpenAIServingChatWithTokens(OpenAIServingChat):
     """OpenAI-compatible generate API that allows token-in and routed experts capture."""
 
+    async def render_chat_request(
+        self,
+        request: ChatCompletionRequest,
+    ):
+        # vLLM defaults add_generation_prompt=True, which conflicts with
+        # continue_final_message. Force it off when continuing.
+        if request.continue_final_message:
+            request.add_generation_prompt = False
+        return await super().render_chat_request(request)
+
     async def chat_completion_full_generator(
         self,
         request: ChatCompletionRequest,
