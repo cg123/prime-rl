@@ -7,13 +7,18 @@ from collections import defaultdict
 from collections.abc import Iterable
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import verifiers as vf
 from verifiers.utils.save_utils import make_serializable
 
 from prime_rl.configs.orchestrator import BufferConfig
-from prime_rl.orchestrator.mining import ExampleMinerInputs, ExampleMinerFn, setup_example_miner
+from prime_rl.orchestrator.derivation import (
+    ExampleDeriverFn,
+    ExampleDeriverInputs,
+    SourceExampleRollouts,
+    setup_example_deriver,
+)
 from prime_rl.utils.logger import get_logger
 from prime_rl.utils.utils import format_num, mean, mean_normalize
 
@@ -22,8 +27,8 @@ if TYPE_CHECKING:
 
 
 POOLS = ["easy", "normal", "hard"]
-MINED_EXAMPLE_FLAG = "__prime_mined_example"
-MINED_HASH_IDENTITY_KEY = "__prime_mined_hash_identity"
+DERIVED_EXAMPLE_FLAG = "__prime_derived_example"
+DERIVED_HASH_IDENTITY_KEY = "__prime_derived_hash_identity"
 
 
 class _EnvBuffer:
@@ -47,10 +52,10 @@ class _EnvBuffer:
 
         self.easy_examples: list[dict] = []
         self.hard_examples: list[dict] = []
-        self.active_mined_example_ids: list[int] = []
-        self.pending_mined_example_counts: dict[int, int] = {}
-        self.retired_mined_examples: dict[int, dict] = {}
-        self.next_mined_example_id = self._compute_initial_mined_example_id()
+        self.active_derived_example_ids: list[int] = []
+        self.pending_derived_example_counts: dict[int, int] = {}
+        self.retired_derived_examples: dict[int, dict] = {}
+        self.next_derived_example_id = self._compute_initial_derived_example_id()
 
         self.reset_step_metrics()
 
@@ -65,19 +70,19 @@ class _EnvBuffer:
     def sample_example(self) -> dict:
         key = random.choice(tuple(self.examples))
         example = self.examples[key]
-        if self.is_mined_example(example):
-            self.pending_mined_example_counts[key] = self.pending_mined_example_counts.get(key, 0) + 1
+        if self.is_derived_example(example):
+            self.pending_derived_example_counts[key] = self.pending_derived_example_counts.get(key, 0) + 1
         return example
 
     @staticmethod
-    def is_mined_example(example: dict) -> bool:
-        return bool(example.get(MINED_EXAMPLE_FLAG))
+    def is_derived_example(example: dict) -> bool:
+        return bool(example.get(DERIVED_EXAMPLE_FLAG))
 
     def iter_all_examples(self) -> Iterable[dict]:
         yield from self.examples.values()
         yield from self.easy_examples
         yield from self.hard_examples
-        yield from self.retired_mined_examples.values()
+        yield from self.retired_derived_examples.values()
 
     def iter_all_example_ids(self) -> Iterable[int]:
         yield from self.examples
@@ -85,9 +90,9 @@ class _EnvBuffer:
             yield example["example_id"]
         for example in self.hard_examples:
             yield example["example_id"]
-        yield from self.retired_mined_examples
+        yield from self.retired_derived_examples
 
-    def _compute_initial_mined_example_id(self) -> int:
+    def _compute_initial_derived_example_id(self) -> int:
         existing_ids = list(self.iter_all_example_ids())
         if not existing_ids:
             return -1
@@ -98,8 +103,8 @@ class _EnvBuffer:
         assert hash_keys, "No hashable keys found in example."
         values = []
         for key in hash_keys:
-            if self.is_mined_example(example) and key == "example_id":
-                values.append(example[MINED_HASH_IDENTITY_KEY])
+            if self.is_derived_example(example) and key == "example_id":
+                values.append(example[DERIVED_HASH_IDENTITY_KEY])
             else:
                 values.append(example[key])
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
@@ -114,72 +119,72 @@ class _EnvBuffer:
             for example in pool:
                 if example["example_id"] == example_id:
                     return example
-        if example_id in self.retired_mined_examples:
-            return self.retired_mined_examples[example_id]
+        if example_id in self.retired_derived_examples:
+            return self.retired_derived_examples[example_id]
         return None
 
-    def _remove_active_mined_example(self, example_id: int) -> None:
-        if example_id in self.active_mined_example_ids:
-            self.active_mined_example_ids.remove(example_id)
+    def _remove_active_derived_example(self, example_id: int) -> None:
+        if example_id in self.active_derived_example_ids:
+            self.active_derived_example_ids.remove(example_id)
 
-    def _evict_oldest_active_mined_examples(self) -> None:
-        max_mined = self.config.max_mined_examples_per_env
-        if max_mined is None:
+    def _evict_oldest_active_derived_examples(self) -> None:
+        max_derived = self.config.max_derived_examples_per_env
+        if max_derived is None:
             return
-        while len(self.active_mined_example_ids) > max_mined:
-            oldest_id = self.active_mined_example_ids.pop(0)
+        while len(self.active_derived_example_ids) > max_derived:
+            oldest_id = self.active_derived_example_ids.pop(0)
             evicted = self.examples.pop(oldest_id, None)
-            if evicted is not None and self.pending_mined_example_counts.get(oldest_id, 0) > 0:
-                self.retired_mined_examples[oldest_id] = evicted
+            if evicted is not None and self.pending_derived_example_counts.get(oldest_id, 0) > 0:
+                self.retired_derived_examples[oldest_id] = evicted
 
-    def _make_mined_example(self, example: dict, preserve_hash_identity: bool = False) -> dict:
-        mined = dict(example)
-        mined["env_name"] = self.env_name
-        if preserve_hash_identity and MINED_HASH_IDENTITY_KEY in mined:
-            hash_identity = mined[MINED_HASH_IDENTITY_KEY]
+    def _make_derived_example(self, example: dict, preserve_hash_identity: bool = False) -> dict:
+        derived = dict(example)
+        derived["env_name"] = self.env_name
+        if preserve_hash_identity and DERIVED_HASH_IDENTITY_KEY in derived:
+            hash_identity = derived[DERIVED_HASH_IDENTITY_KEY]
         else:
-            hash_identity = hashlib.sha256(json.dumps(make_serializable(mined), sort_keys=True).encode()).hexdigest()
-        mined[MINED_HASH_IDENTITY_KEY] = hash_identity
+            hash_identity = hashlib.sha256(json.dumps(make_serializable(derived), sort_keys=True).encode()).hexdigest()
+        derived[DERIVED_HASH_IDENTITY_KEY] = hash_identity
         occupied_ids = set(self.iter_all_example_ids())
-        while self.next_mined_example_id in occupied_ids:
-            self.next_mined_example_id -= 1
-        mined["example_id"] = self.next_mined_example_id
-        mined[MINED_EXAMPLE_FLAG] = True
-        self.next_mined_example_id -= 1
-        return mined
+        while self.next_derived_example_id in occupied_ids:
+            self.next_derived_example_id -= 1
+        derived["example_id"] = self.next_derived_example_id
+        derived[DERIVED_EXAMPLE_FLAG] = True
+        self.next_derived_example_id -= 1
+        return derived
 
-    def add_mined_example(self, example: dict, pool: str = "normal", preserve_hash_identity: bool = False) -> bool:
-        mined = self._make_mined_example(example, preserve_hash_identity=preserve_hash_identity)
-        example_hash = self.get_example_hash(mined)
+    def add_derived_example(self, example: dict, pool: str = "normal", preserve_hash_identity: bool = False) -> bool:
+        derived = self._make_derived_example(example, preserve_hash_identity=preserve_hash_identity)
+        example_hash = self.get_example_hash(derived)
         if self.has_example_hash(example_hash):
             return False
 
         if pool == "normal":
-            self.examples[mined["example_id"]] = mined
-            self.retired_mined_examples.pop(mined["example_id"], None)
-            self.active_mined_example_ids.append(mined["example_id"])
-            self._evict_oldest_active_mined_examples()
+            self.examples[derived["example_id"]] = derived
+            self.retired_derived_examples.pop(derived["example_id"], None)
+            self.active_derived_example_ids.append(derived["example_id"])
+            self._evict_oldest_active_derived_examples()
         elif pool == "easy":
-            self.easy_examples.append(mined)
+            self.easy_examples.append(derived)
         elif pool == "hard":
-            self.hard_examples.append(mined)
+            self.hard_examples.append(derived)
         else:
             raise ValueError(f"Unsupported pool: {pool}")
         return True
 
-    def get_active_mined_examples(self) -> list[dict]:
-        return [self.examples[example_id] for example_id in self.active_mined_example_ids if example_id in self.examples]
+    def get_active_derived_examples(self) -> list[dict]:
+        return [self.examples[example_id] for example_id in self.active_derived_example_ids if example_id in self.examples]
 
-    def release_mined_example(self, example_id: int) -> None:
-        pending = self.pending_mined_example_counts.get(example_id)
+    def release_derived_example(self, example_id: int) -> None:
+        pending = self.pending_derived_example_counts.get(example_id)
         if pending is None:
             return
         if pending <= 1:
-            self.pending_mined_example_counts.pop(example_id, None)
-            if example_id in self.retired_mined_examples:
-                self.retired_mined_examples.pop(example_id, None)
+            self.pending_derived_example_counts.pop(example_id, None)
+            if example_id in self.retired_derived_examples:
+                self.retired_derived_examples.pop(example_id, None)
             return
-        self.pending_mined_example_counts[example_id] = pending - 1
+        self.pending_derived_example_counts[example_id] = pending - 1
 
     def update_pools(self, example_id: int, avg_reward: float) -> str:
         """Assign example to pool based on reward. Returns pool name."""
@@ -192,8 +197,8 @@ class _EnvBuffer:
 
         if pool != "normal" and example_id in self.examples:
             example = self.examples.pop(example_id)
-            if self.is_mined_example(example):
-                self._remove_active_mined_example(example_id)
+            if self.is_derived_example(example):
+                self._remove_active_derived_example(example_id)
             target = self.easy_examples if pool == "easy" else self.hard_examples
             target.append(example)
 
@@ -231,8 +236,8 @@ class Buffer:
     def __init__(self, envs: TrainEnvs, config: BufferConfig):
         self.config = config
         self.logger = get_logger()
-        self.example_miner: ExampleMinerFn | None = (
-            setup_example_miner(config.example_miner) if config.example_miner is not None else None
+        self.example_deriver: ExampleDeriverFn | None = (
+            setup_example_deriver(config.example_deriver) if config.example_deriver is not None else None
         )
 
         if config.seed is not None:
@@ -287,11 +292,27 @@ class Buffer:
         env_buffer = self.env_buffers.get(env_name)
         if env_buffer is None:
             return
-        env_buffer.release_mined_example(example_id)
+        env_buffer.release_derived_example(example_id)
+
+    @staticmethod
+    def _build_deriver_inputs(
+        rollouts_by_example: dict[tuple[str, int], list[vf.RolloutOutput]],
+        source_examples: dict[tuple[str, int], dict[str, Any]],
+    ) -> ExampleDeriverInputs:
+        groups = [
+            SourceExampleRollouts(
+                env_name=env_name,
+                example_id=example_id,
+                source_example=source_examples.get((env_name, example_id)) or None,
+                rollouts=example_rollouts,
+            )
+            for (env_name, example_id), example_rollouts in rollouts_by_example.items()
+        ]
+        return ExampleDeriverInputs(groups=groups)
 
     def update(self, rollouts: list[vf.RolloutOutput]):
         """Updates buffer state with completed rollouts."""
-        rollouts_by_example = defaultdict(list)
+        rollouts_by_example: dict[tuple[str, int], list[vf.RolloutOutput]] = defaultdict(list)
         for rollout in rollouts:
             rollouts_by_example[(rollout["env_name"], rollout["example_id"])].append(rollout)
 
@@ -304,7 +325,7 @@ class Buffer:
             eb = self.env_buffers[env_name]
             avg_reward = mean([r["reward"] for r in example_rollouts])
             eb.update_pools(example_id, avg_reward)
-            eb.release_mined_example(example_id)
+            eb.release_derived_example(example_id)
 
             if self.config.online_difficulty_filtering:
                 if avg_reward == 0.0:
@@ -317,21 +338,14 @@ class Buffer:
             eb.num_rollouts_per_step["normal"] += len(example_rollouts)
             self.rollout_buffer.extend(example_rollouts)
 
-        if self.example_miner is None:
+        if self.example_deriver is None:
             return
 
-        mined_examples = self.example_miner(
-            ExampleMinerInputs(
-                rollouts=rollouts,
-                source_examples={
-                    key: example for key, example in source_examples.items() if example
-                },
-            )
-        )
-        for mined in mined_examples:
-            if mined.target_env_name not in self.env_buffers:
-                raise KeyError(f"Example miner returned unknown target env: {mined.target_env_name}")
-            self.env_buffers[mined.target_env_name].add_mined_example(mined.example)
+        derived_examples = self.example_deriver(self._build_deriver_inputs(rollouts_by_example, source_examples))
+        for derived in derived_examples:
+            if derived.target_env_name not in self.env_buffers:
+                raise KeyError(f"Example deriver returned unknown target env: {derived.target_env_name}")
+            self.env_buffers[derived.target_env_name].add_derived_example(derived.example)
 
     def sample_rollouts(self, n: int) -> list[vf.RolloutOutput]:
         """Samples the latest n rollouts from the buffer."""
@@ -351,10 +365,10 @@ class Buffer:
 
         all_easy = [ex for eb in self.env_buffers.values() for ex in eb.easy_examples]
         all_hard = [ex for eb in self.env_buffers.values() for ex in eb.hard_examples]
-        all_mined = [ex for eb in self.env_buffers.values() for ex in eb.get_active_mined_examples()]
+        all_derived = [ex for eb in self.env_buffers.values() for ex in eb.get_active_derived_examples()]
         write_jsonl(all_easy, path / "easy_examples.jsonl")
         write_jsonl(all_hard, path / "hard_examples.jsonl")
-        write_jsonl(all_mined, path / "mined_examples.jsonl")
+        write_jsonl(all_derived, path / "derived_examples.jsonl")
         write_jsonl(self.rollout_buffer, path / "rollout_buffer.jsonl")
 
     def load(self, path: Path) -> None:
@@ -368,11 +382,11 @@ class Buffer:
 
         saved_easy = read_jsonl(path / "easy_examples.jsonl")
         saved_hard = read_jsonl(path / "hard_examples.jsonl")
-        saved_mined = read_jsonl(path / "mined_examples.jsonl")
+        saved_derived = read_jsonl(path / "derived_examples.jsonl")
         saved_rollouts = cast(list[vf.RolloutOutput], read_jsonl(path / "rollout_buffer.jsonl"))
 
-        if not any(saved_easy) and not any(saved_hard) and not any(saved_mined) and not any(saved_rollouts):
-            self.logger.debug("No easy/hard examples, mined examples, or rollouts found in checkpoint")
+        if not any(saved_easy) and not any(saved_hard) and not any(saved_derived) and not any(saved_rollouts):
+            self.logger.debug("No easy/hard examples, derived examples, or rollouts found in checkpoint")
             return
 
         # Build hash lookup across all env buffers: env -> (hash -> example_id)
@@ -392,9 +406,9 @@ class Buffer:
         def move_saved_pool(saved_examples: list[dict], pool_name: str) -> int:
             num_moved = 0
             for example in saved_examples:
-                if _EnvBuffer.is_mined_example(example):
+                if _EnvBuffer.is_derived_example(example):
                     env_name = example.get("env_name")
-                    if env_name in self.env_buffers and self.env_buffers[env_name].add_mined_example(
+                    if env_name in self.env_buffers and self.env_buffers[env_name].add_derived_example(
                         example,
                         pool=pool_name,
                         preserve_hash_identity=True,
@@ -416,16 +430,16 @@ class Buffer:
                             break
             return num_moved
 
-        if any(saved_mined):
+        if any(saved_derived):
             num_restored = 0
-            for example in saved_mined:
+            for example in saved_derived:
                 env_name = example.get("env_name")
-                if env_name in self.env_buffers and self.env_buffers[env_name].add_mined_example(
+                if env_name in self.env_buffers and self.env_buffers[env_name].add_derived_example(
                     example,
                     preserve_hash_identity=True,
                 ):
                     num_restored += 1
-            self.logger.debug(f"Loaded {num_restored}/{len(saved_mined)} mined example(s) from checkpoint.")
+            self.logger.debug(f"Loaded {num_restored}/{len(saved_derived)} derived example(s) from checkpoint.")
 
         if any(saved_easy):
             num_moved = move_saved_pool(saved_easy, "easy")
@@ -460,11 +474,11 @@ class Buffer:
                 example = random.choice(pool)
                 pool.remove(example)
                 eb.examples[example["example_id"]] = example
-                if eb.is_mined_example(example):
-                    eb.retired_mined_examples.pop(example["example_id"], None)
-                    if example["example_id"] not in eb.active_mined_example_ids:
-                        eb.active_mined_example_ids.append(example["example_id"])
-                    eb._evict_oldest_active_mined_examples()
+                if eb.is_derived_example(example):
+                    eb.retired_derived_examples.pop(example["example_id"], None)
+                    if example["example_id"] not in eb.active_derived_example_ids:
+                        eb.active_derived_example_ids.append(example["example_id"])
+                    eb._evict_oldest_active_derived_examples()
             return num_to_move
 
         for eb in self.env_buffers.values():

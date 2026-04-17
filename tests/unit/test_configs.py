@@ -161,16 +161,16 @@ def test_selective_activation_checkpointing_requires_custom_impl():
         TrainerModelConfig.model_validate({"impl": "hf", "ac": {"mode": "selective"}})
 
 
-def test_orchestrator_buffer_example_miner_config_parses():
+def test_orchestrator_buffer_example_deriver_config_parses():
     config = OrchestratorConfig.model_validate(
         {
             "buffer": {
-                "example_miner": {
+                "example_deriver": {
                     "type": "custom",
-                    "import_path": "tests.unit.orchestrator.test_buffer._mine_failures_into_env_b",
+                    "import_path": "tests.unit.orchestrator.test_buffer._derive_failures_into_env_b",
                 }
             }
         }
     )
-    assert config.buffer.example_miner is not None
-    assert config.buffer.example_miner.import_path.endswith("_mine_failures_into_env_b")
+    assert config.buffer.example_deriver is not None
+    assert config.buffer.example_deriver.import_path.endswith("_derive_failures_into_env_b")

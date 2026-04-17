@@ -34,12 +34,12 @@ ratio = 0.25
 [orchestrator.buffer]
 easy_threshold = 1.0
 hard_threshold = 0.0
-max_mined_examples_per_env = 50000
+max_derived_examples_per_env = 50000
 hash_keys = ["env_name", "prompt"]
 
-[orchestrator.buffer.example_miner]
+[orchestrator.buffer.example_deriver]
 type = "custom"
-import_path = "prime_rl.orchestrator.example_miners.math_self_correct.mine_failed_math_rollouts"
+import_path = "prime_rl.orchestrator.example_derivers.continuation.derive_failed_math_rollout_continuations"
 kwargs = { target_env_name = "math-self-correct", source_env_names = ["hendrycks-math"], min_prefix_chars = 96, max_prefix_chars = 1536 }
 
 [orchestrator.eval]

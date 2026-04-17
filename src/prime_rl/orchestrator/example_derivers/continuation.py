@@ -6,9 +6,9 @@ from typing import Any, Literal
 
 import verifiers as vf
 
-from prime_rl.orchestrator.mining import ExampleMinerInputs, MinedExample
+from prime_rl.orchestrator.derivation import DerivedExample, ExampleDeriverInputs
 
-PromptMode = Literal["assistant_prefill", "neutral_continue", "explicit_repair"]
+PromptTemplate = Literal["continue_last_assistant", "neutral_continue", "explicit_repair"]
 
 NEUTRAL_CONTINUE_FOLLOWUP = "Continue."
 EXPLICIT_REPAIR_FOLLOWUP = (
@@ -89,84 +89,83 @@ def _ensure_messages(prompt: Any) -> vf.Messages:
     return [{"role": "user", "content": str(prompt)}]
 
 
-def _build_prompt(source_prompt: vf.Messages, bad_prefix: str, prompt_mode: PromptMode) -> vf.Messages:
+def _build_prompt(source_prompt: vf.Messages, bad_prefix: str, prompt_template: PromptTemplate) -> vf.Messages:
     prompt = list(source_prompt)
     prompt.append({"role": "assistant", "content": bad_prefix})
 
-    if prompt_mode == "assistant_prefill":
+    if prompt_template == "continue_last_assistant":
         return prompt
-    if prompt_mode == "neutral_continue":
+    if prompt_template == "neutral_continue":
         prompt.append({"role": "user", "content": NEUTRAL_CONTINUE_FOLLOWUP})
         return prompt
-    if prompt_mode == "explicit_repair":
+    if prompt_template == "explicit_repair":
         prompt.append({"role": "user", "content": EXPLICIT_REPAIR_FOLLOWUP})
         return prompt
-    raise ValueError(f"Unsupported prompt_mode: {prompt_mode}")
+    raise ValueError(f"Unsupported prompt_template: {prompt_template}")
 
 
-def mine_failed_math_rollouts(
-    inputs: ExampleMinerInputs,
+def _generation_mode_for_prompt_template(prompt_template: PromptTemplate) -> str:
+    if prompt_template == "continue_last_assistant":
+        return "continue_last_assistant"
+    return "default"
+
+
+def derive_failed_math_rollout_continuations(
+    inputs: ExampleDeriverInputs,
     target_env_name: str = "math-self-correct",
     source_env_names: Collection[str] | None = None,
     reward_threshold: float = 0.0,
     min_prefix_chars: int = 96,
     max_prefix_chars: int = 1536,
-    prompt_mode: PromptMode = "assistant_prefill",
-) -> list[MinedExample]:
-    """Turn verifier-failed math rollouts into self-correction examples.
+    prompt_template: PromptTemplate = "continue_last_assistant",
+) -> list[DerivedExample]:
+    """Turn verifier-failed math rollouts into derived continuation examples."""
+    derived: list[DerivedExample] = []
 
-    By default, the mined prompt ends on the incorrect assistant prefix so the
-    model must continue that same assistant turn.
-    """
-    mined: list[MinedExample] = []
-
-    for rollout in inputs.rollouts:
-        rollout_env_name = rollout["env_name"]
-        if rollout_env_name == target_env_name:
+    for group in inputs.groups:
+        if group.env_name == target_env_name:
             continue
-        if source_env_names is not None and rollout_env_name not in source_env_names:
-            continue
-        if rollout.get("reward", 0.0) > reward_threshold:
+        if source_env_names is not None and group.env_name not in source_env_names:
             continue
 
-        source_key = (rollout_env_name, rollout["example_id"])
-        source_example = inputs.source_examples.get(source_key)
+        source_example = group.source_example
         if source_example is None:
             continue
 
         answer = source_example.get("answer")
         if answer is None:
-            answer = rollout.get("answer")
+            answer = next((rollout.get("answer") for rollout in group.rollouts if rollout.get("answer") is not None), None)
         if answer is None:
             continue
 
-        bad_prefix = _strip_terminal_answer(_get_rollout_completion_text(rollout))
-        bad_prefix = _truncate_prefix(bad_prefix, max_chars=max_prefix_chars)
-        if len(bad_prefix) < min_prefix_chars:
-            continue
+        for rollout in group.rollouts:
+            if rollout.get("reward", 0.0) > reward_threshold:
+                continue
 
-        prompt_field = source_example.get("prompt")
-        if prompt_field is None:
-            prompt_field = rollout.get("prompt")
+            bad_prefix = _strip_terminal_answer(_get_rollout_completion_text(rollout))
+            bad_prefix = _truncate_prefix(bad_prefix, max_chars=max_prefix_chars)
+            if len(bad_prefix) < min_prefix_chars:
+                continue
 
-        prompt = _build_prompt(
-            _ensure_messages(prompt_field),
-            bad_prefix,
-            prompt_mode,
-        )
+            prompt_field = source_example.get("prompt")
+            if prompt_field is None:
+                prompt_field = rollout.get("prompt")
 
-        mined.append(
-            MinedExample(
-                target_env_name=target_env_name,
-                example={
-                    "prompt": prompt,
-                    "answer": str(answer),
-                    "prompt_mode": prompt_mode,
-                    "source_env_name": rollout_env_name,
-                    "source_example_id": rollout["example_id"],
-                    "source_reward": rollout.get("reward", 0.0),
-                },
+            derived.append(
+                DerivedExample(
+                    target_env_name=target_env_name,
+                    example={
+                        "prompt": _build_prompt(_ensure_messages(prompt_field), bad_prefix, prompt_template),
+                        "answer": str(answer),
+                        "generation_mode": _generation_mode_for_prompt_template(prompt_template),
+                        "metadata": {
+                            "prompt_template": prompt_template,
+                            "source_env_name": group.env_name,
+                            "source_example_id": group.example_id,
+                            "source_reward": rollout.get("reward", 0.0),
+                        },
+                    },
+                )
             )
-        )
 
-    return mined
+    return derived

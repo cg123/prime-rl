@@ -1,9 +1,9 @@
 # math-self-correct
 
-Local `verifiers` environment for self-correction prompts mined from failed math rollouts.
+Local `verifiers` environment for self-correction prompts derived from failed math rollouts.
 
-By default the training dataset is empty. PRIME-RL's example miner fills it online by
-inserting mined examples into the buffer under the `math-self-correct` env name.
+By default the training dataset is empty. PRIME-RL's example deriver fills it online by
+inserting derived examples into the buffer under the `math-self-correct` env name.
 
 ## Install
 
@@ -32,7 +32,8 @@ containing rows with at least:
     {"role": "assistant", "content": "Incorrect reasoning prefix ..."}
   ],
   "answer": "42",
-  "prompt_mode": "assistant_prefill"
+  "generation_mode": "continue_last_assistant",
+  "metadata": {}
 }
 ```
 

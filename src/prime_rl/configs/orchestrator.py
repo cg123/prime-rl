@@ -655,23 +655,23 @@ class BufferConfig(BaseConfig):
         ),
     ] = False
 
-    example_miner: Annotated[
-        "ExampleMinerConfig | None",
+    example_deriver: Annotated[
+        "ExampleDeriverConfig | None",
         Field(
             description=(
-                "Optional rollout-to-example miner. When set, completed rollouts may be transformed into "
+                "Optional rollout-to-example deriver. When set, completed rollouts may be transformed into "
                 "new examples and inserted back into the buffer, including into different target environments."
             ),
         ),
     ] = None
 
-    max_mined_examples_per_env: Annotated[
+    max_derived_examples_per_env: Annotated[
         int | None,
         Field(
             ge=1,
             description=(
-                "Maximum number of active mined examples to keep per environment. "
-                "When the cap is reached, the oldest active mined examples are evicted."
+                "Maximum number of active derived examples to keep per environment. "
+                "When the cap is reached, the oldest active derived examples are evicted."
             ),
         ),
     ] = None
@@ -727,22 +727,22 @@ AdvantageConfig: TypeAlias = Annotated[
 ]
 
 
-class CustomExampleMinerConfig(BaseModel):
-    """Config for a custom external rollout-to-example miner."""
+class CustomExampleDeriverConfig(BaseModel):
+    """Config for a custom external rollout-to-example deriver."""
 
     type: Literal["custom"] = "custom"
     import_path: Annotated[
         str,
-        Field(description="Import path to the example miner (e.g. 'my_module.my_example_miner')"),
+        Field(description="Import path to the example deriver (e.g. 'my_module.my_example_deriver')"),
     ]
     kwargs: Annotated[
         dict[str, Any],
-        Field(default_factory=dict, description="Kwargs to pass to the example miner"),
+        Field(default_factory=dict, description="Kwargs to pass to the example deriver"),
     ]
 
 
-ExampleMinerConfig: TypeAlias = Annotated[
-    CustomExampleMinerConfig,
+ExampleDeriverConfig: TypeAlias = Annotated[
+    CustomExampleDeriverConfig,
     Field(discriminator="type"),
 ]
 

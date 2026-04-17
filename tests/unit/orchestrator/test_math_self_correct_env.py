@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock, patch
 
 import verifiers as vf
 
-
+DERIVED_ENV_SRC = Path(__file__).resolve().parents[3] / "environments" / "derived_single_turn" / "src"
 ENV_SRC = Path(__file__).resolve().parents[3] / "environments" / "math_self_correct" / "src"
+if DERIVED_ENV_SRC.as_posix() not in sys.path:
+    sys.path.insert(0, DERIVED_ENV_SRC.as_posix())
 if ENV_SRC.as_posix() not in sys.path:
     sys.path.insert(0, ENV_SRC.as_posix())
 
-from math_self_correct import (  # noqa: E402
-    _resolve_sampling_args_for_prompt,
-    load_environment,
-)
+from derived_single_turn import resolve_sampling_args_for_generation_mode  # noqa: E402
+from math_self_correct import load_environment  # noqa: E402
 
 
 def test_math_self_correct_env_loads_empty_dataset_by_default():
@@ -22,7 +22,7 @@ def test_math_self_correct_env_loads_empty_dataset_by_default():
 
     dataset = env.get_dataset()
     assert len(dataset) == 0
-    assert set(dataset.column_names) == {"example_id", "prompt", "answer", "prompt_mode"}
+    assert set(dataset.column_names) == {"example_id", "prompt", "answer", "generation_mode", "metadata"}
 
 
 def test_math_self_correct_env_stringifies_offline_numeric_answers(tmp_path: Path):
@@ -92,7 +92,11 @@ def test_math_self_correct_sets_continue_final_message_for_assistant_prefill():
         {"role": "assistant", "content": "Bad reasoning prefix"},
     ]
 
-    sampling_args = _resolve_sampling_args_for_prompt(prompt, {"temperature": 1.0})
+    sampling_args = resolve_sampling_args_for_generation_mode(
+        prompt=prompt,
+        generation_mode="continue_last_assistant",
+        sampling_args={"temperature": 1.0},
+    )
 
     assert sampling_args == {
         "temperature": 1.0,
@@ -106,9 +110,10 @@ def test_math_self_correct_preserves_existing_continue_final_message_flag():
         {"role": "assistant", "content": "Bad reasoning prefix"},
     ]
 
-    sampling_args = _resolve_sampling_args_for_prompt(
-        prompt,
-        {"extra_body": {"continue_final_message": False, "foo": "bar"}},
+    sampling_args = resolve_sampling_args_for_generation_mode(
+        prompt=prompt,
+        generation_mode="continue_last_assistant",
+        sampling_args={"extra_body": {"continue_final_message": False, "foo": "bar"}},
     )
 
     assert sampling_args == {
@@ -123,7 +128,11 @@ def test_math_self_correct_leaves_user_terminated_prompts_unchanged():
         {"role": "user", "content": "Continue."},
     ]
 
-    sampling_args = _resolve_sampling_args_for_prompt(prompt, {"temperature": 1.0})
+    sampling_args = resolve_sampling_args_for_generation_mode(
+        prompt=prompt,
+        generation_mode="continue_last_assistant",
+        sampling_args={"temperature": 1.0},
+    )
 
     assert sampling_args == {"temperature": 1.0}
 
