@@ -13,6 +13,7 @@ import pynvml
 import tomli_w
 
 from prime_rl.configs.rl import RLConfig
+from prime_rl.trainer.model import pre_download_model
 from prime_rl.utils.config import cli
 from prime_rl.utils.logger import get_logger, setup_logger
 from prime_rl.utils.pathing import (
@@ -100,7 +101,7 @@ def rl_local(config: RLConfig):
     assert config.deployment.type == "single_node"
 
     logger = setup_logger(
-        config.log.level or "info",
+        config.log.level or os.environ.get("PRIME_LOG_LEVEL", "info"),
         json_logging=config.log.json_logging,
     )
 
@@ -442,8 +443,8 @@ def write_slurm_script(config: RLConfig, config_dir: Path, script_path: Path) ->
             use_deep_gemm=config.inference.use_deep_gemm,
             prefill_env_overrides=infer_deploy.prefill_env_overrides,
             decode_env_overrides=infer_deploy.decode_env_overrides,
+            dp_per_node=config.deployment.gpus_per_node // config.inference.parallel.tp,
             kv_offload=infer_deploy.kv_cache_offload is not None,
-            kv_offload_block_size=infer_deploy.kv_cache_offload.block_size if infer_deploy.kv_cache_offload else 64,
             kv_offload_cpu_bytes=int(infer_deploy.kv_cache_offload.cpu_bytes) if infer_deploy.kv_cache_offload else 0,
             use_nccl_broadcast=config.weight_broadcast is not None and config.weight_broadcast.type == "nccl",
             wandb_shared=config.wandb is not None and config.wandb.shared,
@@ -467,6 +468,7 @@ def write_slurm_script(config: RLConfig, config_dir: Path, script_path: Path) ->
             inference_tp=config.inference.parallel.tp if config.inference else 1,
             inference_enable_expert_parallel=config.inference.enable_expert_parallel if config.inference else False,
             inference_data_parallel_rpc_port=config.inference.data_parallel_rpc_port if config.inference else 29600,
+            dp_per_node=(config.deployment.gpus_per_node // config.inference.parallel.tp) if config.inference else 1,
             use_nccl_broadcast=config.weight_broadcast is not None and config.weight_broadcast.type == "nccl",
             wandb_shared=config.wandb is not None and config.wandb.shared,
             ranks_filter=",".join(map(str, config.trainer.log.ranks_filter)),
@@ -479,7 +481,9 @@ def write_slurm_script(config: RLConfig, config_dir: Path, script_path: Path) ->
 def rl_slurm(config: RLConfig):
     assert config.slurm is not None
 
-    logger = setup_logger(config.log.level or "info", json_logging=config.log.json_logging)
+    logger = setup_logger(
+        config.log.level or os.environ.get("PRIME_LOG_LEVEL", "info"), json_logging=config.log.json_logging
+    )
 
     config_dir = config.output_dir / "configs"
     log_dir = get_log_dir(config.output_dir)
@@ -544,15 +548,26 @@ def rl(config: RLConfig):
     if ckpt_output_dir is not None:
         ckpt_output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Clean stale artifacts from steps after the resume point
+    # Clean stale rollouts and broadcasts. When resuming, anything past the resume
+    # step is stale. When training from scratch, every existing step directory is
+    # stale — without this, a fresh run in a dirty output_dir would pick up rollouts
+    # from a previous run and the orchestrator would see a negative async level.
+    resume_step: int | None = None
     if resuming:
         resume_step = config.ckpt.resume_step
         if resume_step == -1:
             ckpt_base = ckpt_output_dir if ckpt_output_dir is not None else config.output_dir
             resume_step = resolve_latest_ckpt_step(get_ckpt_dir(ckpt_base))
-        if resume_step is not None:
-            get_logger().info(f"Resuming from step {resume_step}, cleaning future rollouts and broadcasts")
-            clean_future_steps(config.output_dir, resume_step)
+
+    if resume_step is not None:
+        get_logger().info(f"Resuming from step {resume_step}, cleaning future rollouts and broadcasts")
+        clean_future_steps(config.output_dir, resume_step)
+    else:
+        get_logger().info("Training from scratch, cleaning any stale rollouts and broadcasts")
+        clean_future_steps(config.output_dir, -1)
+
+    if not config.dry_run:
+        pre_download_model(config.trainer.model.name)
 
     if config.slurm is not None:
         rl_slurm(config)
